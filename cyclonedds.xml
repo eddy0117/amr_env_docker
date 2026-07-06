@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CycloneDDS 設定：本機（單台）ROS 2。
+  - 不鎖介面：讓 Cyclone 自動選一張「支援 multicast」的介面（host network 下為
+    enp45s0 / wlp46s0）。多節點時靠 multicast discovery，避免 unicast 下
+    "Failed to find a free participant index"（participant 數量受限）。
+  - SocketReceiveBufferSize 放大接收緩衝（搭配 host sysctl net.core.rmem_max 夠大），
+    跨行程大影像才不掉 frame。
+  搭配：RMW_IMPLEMENTATION=rmw_cyclonedds_cpp、CYCLONEDDS_URI=file://此檔。
+-->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <AllowMulticast>true</AllowMulticast>
+    </General>
+    <Internal>
+      <SocketReceiveBufferSize min="10MB"/>
+    </Internal>
+  </Domain>
+</CycloneDDS>
