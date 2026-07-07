@@ -9,6 +9,8 @@ cd "$SCRIPT_DIR"
 RMEM_MAX=2147483647
 SYSCTL_CONF=/etc/sysctl.d/10-ros2-dds.conf
 DOCKER_PIN='5:27.5.1-1~ubuntu.22.04~jammy'
+NETWORK_JSON="$SCRIPT_DIR/network.json"
+NETPLAN_OUT=/etc/netplan/network-manager.yaml
 
 log()  { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[build]\033[0m %s\n' "$*" >&2; }
@@ -88,6 +90,65 @@ prereq_nvidia_toolkit() {
   docker info 2>/dev/null | grep -iA2 'Runtimes' || warn "nvidia runtime not found in 'docker info', please check."
 }
 
+setup_netplan() {
+  if command -v netplan >/dev/null 2>&1; then
+    log "netplan: already installed, skipping install."
+  else
+    log "netplan: installing netplan.io."
+    sudo apt-get update
+    sudo apt-get install -y netplan.io
+  fi
+
+  [[ -f "$NETWORK_JSON" ]] || die "network.json not found: $NETWORK_JSON"
+
+  # Camera device IPs from network.json (config.ip1 .. config.ipN, N = count).
+  local ips=()
+  while IFS= read -r ip; do ips+=("$ip"); done < <(python3 - "$NETWORK_JSON" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+cfg = d.get("config", {})
+for i in range(1, int(d.get("count", 0)) + 1):
+    print(cfg["ip%d" % i])
+PY
+)
+  local ncam=${#ips[@]}
+  (( ncam > 0 )) || die "network.json has no camera IPs (count=0?)."
+
+  # Host NICs named lan1..lanX (renamed on the host), numerically sorted.
+  local lans=()
+  while IFS= read -r n; do lans+=("$n"); done < <(
+    ip -o link show | awk -F': ' '{print $2}' | sed 's/@.*//' \
+      | grep -E '^lan[0-9]+$' | sort -V
+  )
+  (( ${#lans[@]} >= ncam )) || \
+    die "found ${#lans[@]} lan* interface(s) but network.json needs $ncam. Rename NICs to lan1..lan$ncam."
+
+  log "netplan: generating $ncam cam interface(s) → $NETPLAN_OUT"
+  local tmp; tmp="$(mktemp)"
+  {
+    echo "network:"
+    echo "  version: 2"
+    echo "  renderer: NetworkManager"
+    echo "  ethernets:"
+    local i mac host
+    for i in "${!ips[@]}"; do
+      mac="$(tr 'a-z' 'A-Z' < "/sys/class/net/${lans[$i]}/address")"
+      host="${ips[$i]%.*}.101/24"                 # same /24 subnet, host = .101
+      echo "    cam$i:"
+      echo "      match:"
+      echo "        macaddress: $mac"
+      echo "      addresses:"
+      echo "        - $host"
+      echo ""
+    done
+  } > "$tmp"
+
+  sudo install -m 600 -o root -g root "$tmp" "$NETPLAN_OUT"
+  rm -f "$tmp"
+  sudo netplan apply
+  log "netplan: applied $NETPLAN_OUT"
+}
+
 if [[ "${SKIP_PREREQ:-0}" == "1" ]]; then
   warn "SKIP_PREREQ=1, skipping the entire prerequisite stage."
 else
@@ -107,4 +168,8 @@ log "AMR_USER=$AMR_USER"
 # ── 3. docker compose build ────────────────────────────────────────────────
 log "=== docker compose build ${*:-} ==="
 sudo docker compose build "$@"
+
+# ── 4. Host network config (netplan) ───────────────────────────────────────
+setup_netplan
+
 log "Done. Next you can run 'docker compose up -d'."
