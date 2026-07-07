@@ -213,13 +213,18 @@ cp <arm64 sdk>.deb docker/realsense/librealsense2z-lipsedge-arm64.deb
 docker compose build --no-cache
 ```
 
-## 注意
-- `.deb` 為 **focal(20.04)** 版，image 以 **jammy(22.04)** 為底；本機既有環境驗證可運作，SDK 改版需重新確認相依性。
-- `realsense2_camera` 透過 `find_package(realsense2)` 抓 `/usr/local/lib/cmake/realsense2z/`，Dockerfile 已設 `CMAKE_PREFIX_PATH=/usr/local`。
-- 改 Dockerfile 的早期層（如 base 依賴）會讓 OpenCV/GTSAM/core 的快取失效、重 build 很久；
-  純 runtime 依賴已放在 core build **之後**，增刪不影響昂貴層的快取。
+## Prerequisite
 
-```
+1. host sysctl
+
+```bash
+  sudo sysctl -w net.core.rmem_max=2147483647
+  echo 'net.core.rmem_max=2147483647' | sudo tee /etc/sysctl.d/10-ros2-dds.conf
+  sudo sysctl -p /etc/sysctl.d/10-ros2-dds.conf
+  ```
+
+2. Downgrade docker version
+```bash
 # Install prerequisites
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl gnupg lsb-release
@@ -238,7 +243,7 @@ sudo apt-get update
 
 ```
 
-```
+```bash
 sudo apt-get install -y \
   docker-ce=5:27.5.1-1~ubuntu.22.04~jammy \
   docker-ce-cli=5:27.5.1-1~ubuntu.22.04~jammy \
@@ -248,7 +253,7 @@ sudo apt-mark hold docker-ce docker-ce-cli
 
 ```
 
-```
+```bash
 # 1. Add NVIDIA container-toolkit apt repo
 curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | \
   sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg

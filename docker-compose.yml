@@ -4,9 +4,9 @@ services:
       context: ..                     # workspace root，讓 COPY 抓得到 src/realsense-ros
       dockerfile: docker/Dockerfile
       args:
-        # amd64 預設；Jetson 建置時用 env 覆蓋，例如：
-          # BASE_IMAGE=dustynv/ros:humble-ros-base-r36.4.3
-        BASE_IMAGE: dustynv/ros:humble-desktop-l4t-r36.4.0
+        # 由 build.sh 依 JetPack 版本帶入（可用 BASE_IMAGE env 覆蓋）；
+        # 留預設值供不經 build.sh 直接 `docker compose build` 時使用。
+        BASE_IMAGE: ${BASE_IMAGE:-dustynv/ros:humble-desktop-l4t-r36.4.0}
         # 留空＝依架構自動（amd64=8.9 / arm64=8.7）；可用 env 覆蓋
         CUDA_ARCH_BIN: ${CUDA_ARCH_BIN:-}
     image: lips/amr-env-ros:humble
@@ -42,7 +42,7 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - /dev:/dev                           # USB realsense 直連時需要
       - /opt/ros/lips_amr_ws:/opt/ros/lips_amr_ws   # 本機 workspace 對應至容器相同路徑
-      - /home/mic-733ao/AMRapp:/home/mic-733ao/AMRapp   # AMR Qt app（host↔容器同路徑）
+      - /home/${AMR_USER:-mic-733ao}/AMRapp:/home/${AMR_USER:-mic-733ao}/AMRapp   # AMR Qt app（host↔容器同路徑；AMR_USER 由 build.sh export）
       - /run/user/1000/gdm/Xauthority:/tmp/.xauth:ro
     stdin_open: true
     tty: true
