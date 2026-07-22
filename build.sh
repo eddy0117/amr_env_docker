@@ -24,6 +24,22 @@ if [[ "$arch" != "arm64" && "$arch" != "aarch64" ]]; then
   die "This script only supports arm64 / Jetson (detected '$arch'). For amd64, run 'docker compose build' directly."
 fi
 
+# ── 0b. Bootstrap: relocate the workspace to /opt/ros/lips_amr_ws ────────────
+# The image / compose / Dockerfile all hardcode /opt/ros/lips_amr_ws, but this
+# checkout may start anywhere. If we're not already there, copy the whole
+# workspace (parent of docker/) to that path, fix /opt ownership, then re-exec
+# from the copy so the rest of the run uses the canonical paths.
+WS_DST=/opt/ros/lips_amr_ws
+WS_SRC="$(dirname "$SCRIPT_DIR")"          # workspace root = parent of docker/
+if [[ "$WS_SRC" != "$WS_DST" ]]; then
+  owner="${SUDO_USER:-$USER}"
+  log "workspace: copying $WS_SRC -> $WS_DST, then re-exec from there."
+  sudo mkdir -p "$WS_DST"
+  sudo cp -a "$WS_SRC"/. "$WS_DST"/        # /. copies contents (incl. dotfiles) into WS_DST
+  sudo chown -R "$owner:$owner" /opt
+  exec "$WS_DST/docker/build.sh" "$@"
+fi
+
 # ── 1. Prerequisite (idempotent) ───────────────────────────────────────────
 prereq_sysctl() {
   local cur; cur="$(sysctl -n net.core.rmem_max 2>/dev/null || echo 0)"
@@ -198,6 +214,44 @@ EOF
   log "autostart: enabled for $AMR_USER (runs on next desktop login)."
 }
 
+# Auto-enter the amr-env container in interactive terminals by appending a guarded
+# block to AMR_USER's ~/.bashrc. Guards: interactive shells only ($- has 'i'), skip
+# if already inside (IN_AMR_ENV), skip if docker/container absent. Exiting the
+# container returns to the host shell.
+setup_bashrc_autoenter() {
+  local home; home="$(getent passwd "$AMR_USER" | cut -d: -f6)"
+  [[ -n "$home" ]] || die "cannot resolve home directory for $AMR_USER."
+  local rc="$home/.bashrc"
+  local marker="# >>> amr-env auto-enter >>>"
+
+  if grep -qF "$marker" "$rc" 2>/dev/null; then
+    log "bashrc: amr-env auto-enter block already present, skipping."
+    return
+  fi
+
+  log "bashrc: adding amr-env auto-enter block to $rc"
+  local block
+  block="$(cat <<'EOF'
+
+# >>> amr-env auto-enter >>>
+# Auto-enter the amr-env container in interactive terminals (exit returns to host).
+if [[ $- == *i* ]] && [[ -z "${IN_AMR_ENV:-}" ]] && command -v docker >/dev/null 2>&1; then
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx amr-env; then
+    docker exec -it -e IN_AMR_ENV=1 amr-env bash
+  fi
+fi
+# <<< amr-env auto-enter <<<
+EOF
+)"
+
+  if [[ "$(id -un)" == "$AMR_USER" ]]; then
+    printf '%s\n' "$block" >> "$rc"
+  else
+    printf '%s\n' "$block" | sudo -u "$AMR_USER" tee -a "$rc" >/dev/null
+  fi
+  log "bashrc: done (opens amr-env in new interactive terminals)."
+}
+
 if [[ "${SKIP_PREREQ:-0}" == "1" ]]; then
   warn "SKIP_PREREQ=1, skipping the entire prerequisite stage."
 else
@@ -223,5 +277,8 @@ setup_netplan
 
 # ── 5. Desktop-login autostart (docker compose up -d) ──────────────────────
 setup_desktop_autostart
+
+# ── 6. Auto-enter the container in new interactive terminals ────────────────
+# setup_bashrc_autoenter
 
 log "Done. Container auto-starts on next desktop login; start now with 'docker compose up -d'."
