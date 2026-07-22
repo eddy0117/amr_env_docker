@@ -160,6 +160,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-rmw-cyclonedds-cpp && \
     rm -rf /var/lib/apt/lists/*
 
+# 5) AMRapp（/home/<user>/AMRapp 的 Qt 應用，掛載後於容器內 build）的 find_package 依賴。
+#    CMakeLists.txt 其餘依賴已被涵蓋：Qt5/std_srvs/nav2_msgs/rviz_* 由上面各層裝、
+#    rclcpp*/sensor_msgs/nav_msgs/geometry_msgs/tf2*/lifecycle_msgs/diagnostic_msgs 由
+#    ros-base 內含、define_msg/rtabmap_msgs/amr_api_actions/amr_tools/lips_nav2_msgs 為
+#    workspace overlay。唯 action_tutorials_interfaces 屬 desktop/demo 套件，ros-base 不含。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-humble-action-tutorials-interfaces && \
+    rm -rf /var/lib/apt/lists/*
+
 
 # DDS：烤進 image，讓所有行程（含 docker exec 進來的 shell）一律自帶相同設定，
 # 避免「某些 shell 沒繼承 → discovery 互看不到」。compose 的 environment 仍可覆蓋。
