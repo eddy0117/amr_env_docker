@@ -1,51 +1,51 @@
 services:
   realsense:
     build:
-      context: ..                     # workspace root，讓 COPY 抓得到 src/realsense-ros
+      context: ..                     # workspace root, so COPY can reach src/realsense-ros
       dockerfile: docker/Dockerfile
       args:
-        # 由 build.sh 依 JetPack 版本帶入（可用 BASE_IMAGE env 覆蓋）；
-        # 留預設值供不經 build.sh 直接 `docker compose build` 時使用。
+        # Passed in by build.sh based on the JetPack version (override via BASE_IMAGE env);
+        # a default is kept for running `docker compose build` directly without build.sh.
         BASE_IMAGE: ${BASE_IMAGE:-dustynv/ros:humble-desktop-l4t-r36.4.0}
-        # 留空＝依架構自動（amd64=8.9 / arm64=8.7）；可用 env 覆蓋
+        # Empty = auto by arch (amd64=8.9 / arm64=8.7); override via env.
         CUDA_ARCH_BIN: ${CUDA_ARCH_BIN:-}
     image: lips/amr-env-ros:humble
     container_name: amr-env
-    # 持久化：開機/daemon 重啟時自動拉起，除非你手動 stop。
-    # 用 `docker compose up -d` 啟動後，容器會常駐本機，可反覆 start/stop/exec。
+    # Persistent: auto-restarts on boot/daemon restart unless you stop it manually.
+    # After `docker compose up -d`, the container stays resident and can be start/stop/exec'd repeatedly.
     restart: unless-stopped
-    # host 模式：容器共用本機所有網卡（含 enp45s0 / 192.168.0.0/24），
-    # 故毋須另設網卡即可連到相機 192.168.0.x。
+    # host mode: the container shares all host NICs (incl. enp45s0 / 192.168.0.0/24),
+    # so no extra network is needed to reach the cameras at 192.168.0.x.
     network_mode: host
-    # 共用 host 的 IPC namespace 與 /dev/shm（12G），讓 FastDDS 共享記憶體傳輸
-    # 在「容器內跨行程」與「容器↔host rviz」都夠用，避免影像掉 frame。
+    # Share the host IPC namespace and /dev/shm (12G) so DDS shared-memory transport
+    # works both "across processes in the container" and "container <-> host rviz", avoiding dropped frames.
     ipc: host
-    privileged: true                        # USB 變體 / device 存取彈性
-    # Jetson 用 nvidia runtime（非 gpus: all）。iGPU 不走 NVML，gpus: all 在 Jetson
-    # 不可靠；nvidia runtime 會依下方 NVIDIA_VISIBLE_DEVICES / *_CAPABILITIES 掛載 GPU。
-    # host 需先裝 nvidia-container-toolkit 並 `nvidia-ctk runtime configure --runtime=docker`。
-    runtime: nvidia                         # 執行期 GPU 存取（CUDA OpenCV）
+    privileged: true                        # USB variants / device access flexibility
+    # Jetson uses the nvidia runtime (not gpus: all). The iGPU doesn't use NVML, so gpus: all
+    # is unreliable on Jetson; the nvidia runtime mounts the GPU per NVIDIA_VISIBLE_DEVICES / *_CAPABILITIES below.
+    # The host must first install nvidia-container-toolkit and run `nvidia-ctk runtime configure --runtime=docker`.
+    runtime: nvidia                         # runtime GPU access (CUDA OpenCV)
     environment:
-      # - AE4_DEVICE_IP=192.168.0.100         # ← 改成你的裝置 IP
+      # - AE4_DEVICE_IP=192.168.0.100         # <- change to your device IP
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=all
       - DISPLAY=${DISPLAY}
       - QT_X11_NO_MITSHM=1
-      # DDS：改用 CycloneDDS（discovery 正常 UDP、本機大影像 loopback 友善）。
-      # 所有容器內行程都繼承，避免某些節點用到不同 RMW/設定。
+      # DDS: use CycloneDDS (normal UDP discovery, loopback-friendly for large local images).
+      # All in-container processes inherit it, avoiding nodes using a different RMW/config.
       - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
       - CYCLONEDDS_URI=file:///opt/ros/lips_amr_ws/docker/cyclonedds.xml
       - XAUTHORITY=/tmp/.xauth
-      # （保留 FastDDS profile 備用；要切回時改回下行並移除上面兩行 Cyclone 設定）
+      # (FastDDS profile kept for reference; to switch back, restore the line below and remove the two Cyclone settings above)
       # - FASTRTPS_DEFAULT_PROFILES_FILE=/opt/ros/lips_amr_ws/docker/realsense/fastdds_shm.xml
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
-      - /dev:/dev                           # USB realsense 直連時需要
-      - /opt/ros/lips_amr_ws:/opt/ros/lips_amr_ws   # 本機 workspace 對應至容器相同路徑
-      - /home/${AMR_USER:-mic-733ao}/AMRapp:/home/${AMR_USER:-mic-733ao}/AMRapp   # AMR Qt app（host↔容器同路徑；AMR_USER 由 build.sh export）
+      - /dev:/dev                           # needed for directly attached USB realsense
+      - /opt/ros/lips_amr_ws:/opt/ros/lips_amr_ws   # host workspace mapped to the same path in the container
+      - /home/${AMR_USER:-mic-733ao}/AMRapp:/home/${AMR_USER:-mic-733ao}/AMRapp   # AMR Qt app (same path host<->container; AMR_USER exported by build.sh)
       - /run/user/1000/gdm/Xauthority:/tmp/.xauth:ro
     stdin_open: true
     tty: true
-    # 預設啟動 camera-only pipeline（AMR_CONFIG_DIR 已在 image 內指向 /opt/amr/config）
+    # Default: start the camera-only pipeline (AMR_CONFIG_DIR already points to /opt/amr/config in the image)
     # command: >
     #   ros2 launch /opt/amr/launch/camera_only_bringup.launch.py

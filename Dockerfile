@@ -4,7 +4,7 @@
 ARG BASE_IMAGE=dustynv/ros:humble-desktop-l4t-r36.4.0
 FROM ${BASE_IMAGE}
 
-# buildx 會自動帶入 TARGETARCH（amd64 / arm64）；RUN 內另以 dpkg --print-architecture 為準。
+# buildx provides TARGETARCH automatically (amd64 / arm64); inside RUN we rely on dpkg --print-architecture instead.
 ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -12,50 +12,47 @@ SHELL ["/bin/bash", "-lc"]
 
 ARG WS=/opt/ros/lips_amr_ws
 
-# 0) 更新已過期的 ROS 2 apt 簽章金鑰（OSRF 已續期同一把 key F42ED6FBAB17C654）。
-#    base image 內烤進的舊金鑰已過期 → apt-get update 對 packages.ros.org 報
-#    「EXPKEYSIG / not signed」。apt 可直接讀 ASCII-armored keyring，故用 wget
-#    把續期後的 ros.key 覆蓋掉 base image 的 signed-by keyring（偵測不到則用標準路徑）。
+# 0) Refresh the expired ROS 2 apt signing key (OSRF renewed the same key F42ED6FBAB17C654).
+#    The old key baked into the base image has expired -> apt-get update reports
+#    "EXPKEYSIG / not signed" against packages.ros.org. apt can read an ASCII-armored
+#    keyring directly, so use wget to overwrite the base image's signed-by keyring with
+#    the renewed ros.key (falls back to the standard path if not detected).
 RUN set -eu; \
     keyring="$(grep -rhoE 'signed-by=[^] ]+' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | head -n1 | cut -d= -f2)"; \
     keyring="${keyring:-/usr/share/keyrings/ros-archive-keyring.gpg}"; \
     wget -qO "$keyring" https://raw.githubusercontent.com/ros/rosdistro/master/ros.key; \
     echo "[ros-key] refreshed keyring at: $keyring"
 
-# 1) ROS 2 Humble 已內含於 base image，補上 colcon 等工具
+# 1) ROS 2 Humble is already in the base image; add colcon and other tools.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-colcon-common-extensions \
         usbutils \
         ros-humble-rviz2 \
-        ros-humble-ros2cli \
-        ros-humble-ros2run \
-        ros-humble-ros2topic \
-        ros-humble-ros2launch \
-        ros-humble-ros2node \
+        ros-humble-ros2cli-common-extensions \
         ros-humble-std-srvs && \
     rm -rf /var/lib/apt/lists/*
 
 
-# 2) 安裝 LIPSedge librealsense2 SDK（依容器架構選 deb；依賴交由 apt 解析）
-# build context 需有 librealsense2z-lipsedge-amd64.deb 與/或 -arm64.deb（見 README）。
+# 2) Install the LIPSedge librealsense2 SDK (pick the deb by container arch; deps resolved by apt).
+# The build context must contain librealsense2z-lipsedge-amd64.deb and/or -arm64.deb (see README).
 COPY docker/librealsense2z-lipsedge-*.deb /tmp/debs/
 RUN arch="$(dpkg --print-architecture)" && \
     deb="/tmp/debs/librealsense2z-lipsedge-${arch}.deb" && \
-    if [ ! -f "$deb" ]; then echo "[ERROR] 找不到 $arch 的 SDK deb：$deb" >&2; ls -l /tmp/debs >&2; exit 1; fi && \
+    if [ ! -f "$deb" ]; then echo "[ERROR] SDK deb for $arch not found: $deb" >&2; ls -l /tmp/debs >&2; exit 1; fi && \
     apt-get update && \
     apt-get install -y --no-install-recommends "$deb" && \
     rm -rf /tmp/debs /var/lib/apt/lists/* && \
     ldconfig
 
-# 3) network.json：用本機內容覆蓋 deb 預設值；裝置 IP 由執行期 AE4_DEVICE_IP 覆蓋
+# 3) network.json: override the deb defaults with our contents; device IP is overridden at runtime via AE4_DEVICE_IP.
 COPY docker/network.json /usr/local/bin/network.json
 
-# 1. Install Dependencies（對應 amr_tools/README.md「1. Install Dependencies」）
-# 注意：不裝 apt 的 libopencv-dev。dustynv L4T base image 已內含 CUDA-enabled
-# OpenCV（以 deb 套件 opencv-dev 安裝，headers 在 /usr/include/opencv4），且本檔
-# 後面又自行 build 一份到 /opt/opencv-cuda。裝 apt 版會與 base 的 opencv-dev 互搶
-# /usr/include/opencv4/... 檔案而 dpkg 衝突；force-overwrite 還會用無 CUDA 的版本
-# 蓋掉 base 的 CUDA 版，故直接略過。
+# 1. Install Dependencies (mirrors amr_tools/README.md "1. Install Dependencies")
+# Note: do NOT install apt's libopencv-dev. The dustynv L4T base image already ships a
+# CUDA-enabled OpenCV (installed via the opencv-dev deb, headers under /usr/include/opencv4),
+# and this file later builds its own into /opt/opencv-cuda. Installing the apt version would
+# fight the base's opencv-dev over /usr/include/opencv4/... files (dpkg conflict); force-overwrite
+# would also replace the base's CUDA build with a non-CUDA one, so we skip it entirely.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake git wget \
         libqt5svg5-dev qtbase5-dev \
@@ -68,9 +65,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-libg2o && \
     rm -rf /var/lib/apt/lists/*
 
-# CUDA toolkit（編譯 CUDA-enabled OpenCV 需要 nvcc）
-#   - amd64：從 NVIDIA ubuntu repo 裝 cuda-toolkit-12-6，並建 /usr/local/cuda symlink。
-#   - arm64/Jetson：CUDA 由 L4T base 內含，跳過安裝（symlink 已存在）。
+# CUDA toolkit (building CUDA-enabled OpenCV needs nvcc)
+#   - amd64: install cuda-toolkit-12-6 from the NVIDIA ubuntu repo and create the /usr/local/cuda symlink.
+#   - arm64/Jetson: CUDA is provided by the L4T base, skip installation (symlink already exists).
 RUN if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
         wget -qO /tmp/cuda-keyring.deb \
             https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb && \
@@ -79,13 +76,13 @@ RUN if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
         ln -sf /usr/local/cuda-12.6 /usr/local/cuda && \
         rm -rf /var/lib/apt/lists/*; \
     else \
-        echo "[arm64/Jetson] CUDA 由 L4T base 提供，跳過 cuda-toolkit 安裝"; \
+        echo "[arm64/Jetson] CUDA provided by L4T base, skipping cuda-toolkit install"; \
         test -d /usr/local/cuda || ln -sf "$(ls -d /usr/local/cuda-* 2>/dev/null | head -1)" /usr/local/cuda; \
     fi
 
-# 2. Build with CUDA-enabled OpenCV（opencv + opencv_contrib 4.10.0 -> /opt/opencv-cuda）
-# CUDA_ARCH_BIN 留空則依架構自動：amd64=8.9（RTX 4060）、arm64=8.7（Jetson Orin）；
-# 換卡/換板可用 --build-arg CUDA_ARCH_BIN=<cc> 覆蓋（Xavier=7.2）。
+# 2. Build with CUDA-enabled OpenCV (opencv + opencv_contrib 4.10.0 -> /opt/opencv-cuda)
+# If CUDA_ARCH_BIN is empty it is chosen by arch: amd64=8.9 (RTX 4060), arm64=8.7 (Jetson Orin);
+# override with --build-arg CUDA_ARCH_BIN=<cc> when changing GPU/board (Xavier=7.2).
 ARG OPENCV_VERSION=4.10.0
 ARG CUDA_ARCH_BIN=
 ENV PATH=/usr/local/cuda/bin:${PATH}
@@ -108,11 +105,11 @@ RUN arch_bin="${CUDA_ARCH_BIN:-$([ "$(dpkg --print-architecture)" = "arm64" ] &&
     ldconfig && \
     rm -rf /tmp/opencv /tmp/opencv_contrib
 
-# opencv-cuda / GTSAM / CUDA 的環境變數（ENV 讓後續 RTAB-Map build 與執行期都吃得到）
+# Environment for opencv-cuda / GTSAM / CUDA (ENV so both the later RTAB-Map build and runtime pick it up)
 ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/opt/opencv-cuda/lib:/usr/local/lib:${LD_LIBRARY_PATH}
 ENV CMAKE_PREFIX_PATH=/usr/local/lib/cmake/GTSAM:/opt/opencv-cuda/lib/cmake/opencv4:${CMAKE_PREFIX_PATH}
 
-# 2. Build GTSAM（4.3a0；先移除 apt 版 gtsam 避免衝突）
+# 2. Build GTSAM (4.3a0; remove the apt gtsam first to avoid conflicts)
 RUN apt-get remove -y ros-humble-gtsam || true
 RUN git clone https://github.com/borglab/gtsam.git /tmp/gtsam && \
     cd /tmp/gtsam && git checkout 4.3a0 && \
@@ -124,16 +121,16 @@ RUN git clone https://github.com/borglab/gtsam.git /tmp/gtsam && \
     cmake --build /tmp/gtsam/build -j"$(nproc)" --target install && \
     ldconfig && rm -rf /tmp/gtsam
 
-# rtabmap core 的選用功能 build 依賴（須在 core build 之前，core 才會帶對應符號）：
-#   - liboctomap-dev：OctoMap（否則 host 編的 rtabmap_util_plugins 找不到 rtabmap::OctoMap）
-#   - ros-humble-libpointmatcher：Icp/Strategy=1 的 libpointmatcher ICP（否則退回 Strategy 0）
+# Build deps for rtabmap core's optional features (must be installed BEFORE the core build so the core links the matching symbols):
+#   - liboctomap-dev: OctoMap (otherwise the host-built rtabmap_util_plugins can't find rtabmap::OctoMap)
+#   - ros-humble-libpointmatcher: libpointmatcher ICP for Icp/Strategy=1 (otherwise it falls back to Strategy 0)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         liboctomap-dev \
         ros-humble-libpointmatcher && \
     rm -rf /var/lib/apt/lists/*
 
-# 3. Build RTAB-Map Core（0.22.1，WITH_CUDA + opencv-cuda）
-# PCL_DIR 依架構的 multiarch tuple（amd64=x86_64-linux-gnu / arm64=aarch64-linux-gnu）。
+# 3. Build RTAB-Map Core (0.22.1, WITH_CUDA + opencv-cuda)
+# PCL_DIR uses the arch multiarch tuple (amd64=x86_64-linux-gnu / arm64=aarch64-linux-gnu).
 RUN tuple="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || gcc -dumpmachine)" && \
     git clone --depth 1 --branch 0.22.1 https://github.com/introlab/rtabmap.git /tmp/rtabmap && \
     source /opt/ros/humble/setup.bash && \
@@ -146,9 +143,9 @@ RUN tuple="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || gcc -dumpmach
     cmake --build /tmp/rtabmap/build -j"$(nproc)" --target install && \
     ldconfig && rm -rf /tmp/rtabmap
 
-# 4) 掛載 host install 跑完整 pipeline 時所需的 runtime 依賴
-# （rtabmap_ros / robot_localization / amr_tools 連結到的 apt 層套件；
-#   放在昂貴 build 之後，日後增刪不影響 OpenCV/GTSAM/core 快取。）
+# 4) Runtime deps needed when running the full pipeline against the mounted host install
+# (apt-layer packages that rtabmap_ros / robot_localization / amr_tools link against;
+#  placed after the expensive builds so adding/removing them later doesn't bust the OpenCV/GTSAM/core cache).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libgeographic-dev \
         ros-humble-geographic-msgs \
@@ -160,22 +157,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-rmw-cyclonedds-cpp && \
     rm -rf /var/lib/apt/lists/*
 
-# 5) AMRapp（/home/<user>/AMRapp 的 Qt 應用，掛載後於容器內 build）的 find_package 依賴。
-#    CMakeLists.txt 其餘依賴已被涵蓋：Qt5/std_srvs/nav2_msgs/rviz_* 由上面各層裝、
-#    rclcpp*/sensor_msgs/nav_msgs/geometry_msgs/tf2*/lifecycle_msgs/diagnostic_msgs 由
-#    ros-base 內含、define_msg/rtabmap_msgs/amr_api_actions/amr_tools/lips_nav2_msgs 為
-#    workspace overlay。唯 action_tutorials_interfaces 屬 desktop/demo 套件，ros-base 不含。
+# 5) find_package deps for AMRapp (the Qt app at /home/<user>/AMRapp, built in the container after mounting).
+#    The rest of its CMakeLists.txt deps are already covered: Qt5/std_srvs/nav2_msgs/rviz_* by the layers above,
+#    rclcpp*/sensor_msgs/nav_msgs/geometry_msgs/tf2*/lifecycle_msgs/diagnostic_msgs by ros-base,
+#    define_msg/rtabmap_msgs/amr_api_actions/amr_tools/lips_nav2_msgs are workspace overlays.
+#    Only action_tutorials_interfaces is a desktop/demo package that ros-base doesn't include.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-action-tutorials-interfaces && \
     rm -rf /var/lib/apt/lists/*
 
 
-# DDS：烤進 image，讓所有行程（含 docker exec 進來的 shell）一律自帶相同設定，
-# 避免「某些 shell 沒繼承 → discovery 互看不到」。compose 的 environment 仍可覆蓋。
+# DDS: bake into the image so every process (incl. shells entered via docker exec) carries the same
+# settings, avoiding "some shells don't inherit it -> discovery can't see each other". compose's environment can still override.
 ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ENV CYCLONEDDS_URI=file:///opt/ros/lips_amr_ws/docker/cyclonedds.xml
 
-# 互動式 shell 也自動 source，並把建置過程 export 的 ENV VAR 寫進 .bashrc
+# Interactive shells auto-source too, and write the ENV VARs exported during the build into .bashrc
 RUN { \
         echo 'source /opt/ros/humble/setup.bash'; \
         echo "source ${WS}/install/setup.bash"; \
@@ -184,8 +181,8 @@ RUN { \
         echo 'export CMAKE_PREFIX_PATH=/usr/local/lib/cmake/GTSAM:/opt/opencv-cuda/lib/cmake/opencv4:$CMAKE_PREFIX_PATH'; \
     } >> /root/.bashrc
 
-# entrypoint：source ROS + workspace overlay 後再執行指令
-# （docker run/compose run 的指令不會經過 .bashrc，必須靠 entrypoint）
+# entrypoint: source ROS + the workspace overlay before running the command
+# (commands from docker run/compose run don't go through .bashrc, so the entrypoint must do it)
 COPY docker/ros_entrypoint.sh /ros_entrypoint.sh
 RUN chmod +x /ros_entrypoint.sh
 
