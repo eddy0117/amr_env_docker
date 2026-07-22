@@ -11,6 +11,8 @@ SYSCTL_CONF=/etc/sysctl.d/10-ros2-dds.conf
 DOCKER_PIN='5:27.5.1-1~ubuntu.22.04~jammy'
 NETWORK_JSON="$SCRIPT_DIR/network.json"
 NETPLAN_OUT=/etc/netplan/network-manager.yaml
+AUTOSTART_NAME=amr-env
+COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
 
 log()  { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[build]\033[0m %s\n' "$*" >&2; }
@@ -149,6 +151,53 @@ PY
   log "netplan: applied $NETPLAN_OUT"
 }
 
+# Desktop-login autostart: runs `docker compose up -d` when AMR_USER logs into the
+# desktop, so it inherits DISPLAY/XAUTHORITY from that session (GUI works) and also
+# re-creates the container after a `compose down`. Complements compose's
+# `restart: unless-stopped` (which alone handles daemon/boot restarts).
+setup_desktop_autostart() {
+  local docker_bin; docker_bin="$(command -v docker || true)"
+  [[ -n "$docker_bin" ]] || die "docker not found; cannot create autostart entry."
+
+  # The entry runs as the desktop user with no tty, so docker must work without
+  # sudo → ensure AMR_USER is in the docker group (effective next login = when
+  # autostart fires).
+  if id -nG "$AMR_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+    log "docker group: $AMR_USER already a member, skipping."
+  else
+    log "docker group: adding $AMR_USER (effective next login)."
+    sudo usermod -aG docker "$AMR_USER"
+  fi
+
+  local home; home="$(getent passwd "$AMR_USER" | cut -d: -f6)"
+  [[ -n "$home" ]] || die "cannot resolve home directory for $AMR_USER."
+  local dir="$home/.config/autostart"
+  local desktop="$dir/${AUTOSTART_NAME}.desktop"
+
+  log "autostart: writing $desktop"
+  local tmp; tmp="$(mktemp)"
+  cat > "$tmp" <<EOF
+[Desktop Entry]
+Type=Application
+Name=LIPSedge AMR env
+Comment=docker compose up -d at desktop login
+Exec=env AMR_USER=$AMR_USER $docker_bin compose -f $COMPOSE_FILE up -d
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+
+  # Place it owned by AMR_USER whether build.sh runs as that user or via sudo.
+  if [[ "$(id -un)" == "$AMR_USER" ]]; then
+    mkdir -p "$dir"
+    install -m 644 "$tmp" "$desktop"
+  else
+    sudo -u "$AMR_USER" mkdir -p "$dir"
+    sudo install -m 644 -o "$AMR_USER" -g "$AMR_USER" "$tmp" "$desktop"
+  fi
+  rm -f "$tmp"
+  log "autostart: enabled for $AMR_USER (runs on next desktop login)."
+}
+
 if [[ "${SKIP_PREREQ:-0}" == "1" ]]; then
   warn "SKIP_PREREQ=1, skipping the entire prerequisite stage."
 else
@@ -172,4 +221,7 @@ sudo docker compose build "$@"
 # ── 4. Host network config (netplan) ───────────────────────────────────────
 setup_netplan
 
-log "Done. Next you can run 'docker compose up -d'."
+# ── 5. Desktop-login autostart (docker compose up -d) ──────────────────────
+setup_desktop_autostart
+
+log "Done. Container auto-starts on next desktop login; start now with 'docker compose up -d'."
