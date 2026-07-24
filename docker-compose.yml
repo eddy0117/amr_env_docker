@@ -42,7 +42,7 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - /dev:/dev                           # needed for directly attached USB realsense
       - /opt/ros/lips_amr_ws:/opt/ros/lips_amr_ws   # host workspace mapped to the same path in the container
-      - /home/${AMR_USER:-mic-733ao}/AMRapp:/home/${AMR_USER:-mic-733ao}/AMRapp   # AMR Qt app (same path host<->container; AMR_USER exported by build.sh)
+      - /opt/ros/lips_amr_ws/AMRapp:/opt/ros/lips_amr_ws/AMRapp   # AMR Qt app (lives inside the workspace; also reachable via the mount above)
       - /run/user/1000/gdm/Xauthority:/tmp/.xauth:ro
     stdin_open: true
     tty: true

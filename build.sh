@@ -264,7 +264,7 @@ fi
 export CUDA_ARCH_BIN="${CUDA_ARCH_BIN:-8.7}"   # 8.7 = Orin; use 7.2 for Xavier
 log "CUDA_ARCH_BIN=$CUDA_ARCH_BIN"
 
-# Invoking (non-root) user, used by compose for the /home/<user>/AMRapp mount.
+# Invoking (non-root) user; used for /opt ownership, docker group, autostart and .bashrc.
 export AMR_USER="${AMR_USER:-${SUDO_USER:-$(id -un)}}"
 log "AMR_USER=$AMR_USER"
 
